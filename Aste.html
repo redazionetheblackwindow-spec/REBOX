@@ -827,6 +827,43 @@ function reboxExtractYtId(url){
     }
   };
 })();
+function reboxExtractYtId(url){
+  url=String(url||'').trim(); if(!url) return '';
+  var m=url.match(/[?&]v=([^&#?]+)/); if(m) return m[1];
+  m=url.match(/youtu\.be\/([^?&#/]+)/); if(m) return m[1];
+  m=url.match(/\/(shorts|live|embed|v)\/([^?&#/]+)/); if(m) return m[2];
+  if(/^[A-Za-z0-9_-]{11}$/.test(url)) return url;
+  return '';
+}
+(function(){
+  // Nasconde il video piccolo dentro la card: da ora si usa solo il riquadro fisso
+  var _st=document.createElement('style');
+  _st.textContent='[id^="ytBox"] iframe{display:none !important}';
+  document.head.appendChild(_st);
+  window.setAuctionYT = function(i){
+    let v=document.getElementById('ytInput'+i).value.trim();
+    auctions[i].yt=v; saveAuctions();
+    let id=reboxExtractYtId(v);
+    if(!id){ alert('Link non riconosciuto. Incolla un link YouTube (video, Shorts o youtu.be).'); return; }
+    let isShort = v.indexOf('/shorts/')!==-1;
+    let ov = document.getElementById('reboxTeaserOverlay');
+    if(!ov){
+      ov = document.createElement('div');
+      ov.id='reboxTeaserOverlay';
+      ov.style.cssText='position:fixed;right:12px;bottom:12px;z-index:99999;background:#000;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.5);padding:8px;';
+      ov.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;color:#fff;font-weight:800;padding:2px 4px 6px"><span>TEASER</span><button onclick="reboxCloseTeaser()" style="background:#ff5722;color:#fff;border:0;border-radius:50%;width:28px;height:28px;font-size:16px;line-height:1;cursor:pointer">X</button></div><div id="reboxTeaserPlayer"></div>';
+      document.body.appendChild(ov);
+    }
+    ov.style.display='block';
+    let w = isShort ? 260 : 420;
+    let h = isShort ? 462 : 236;
+    document.getElementById('reboxTeaserPlayer').innerHTML='<iframe width="'+w+'" height="'+h+'" src="https://www.youtube.com/embed/'+id+'?autoplay=1&rel=0" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen style="display:block;border-radius:8px;max-width:calc(100vw - 40px)"></iframe>';
+  };
+  window.reboxCloseTeaser = function(){
+    let ov=document.getElementById('reboxTeaserOverlay');
+    if(ov){ document.getElementById('reboxTeaserPlayer').innerHTML=''; ov.style.display='none'; }
+  };
+})();
 function addAuction(){
   let name=document.getElementById('newAuctionName').value.trim();
   let startP=parseFloat(document.getElementById('newAuctionStart').value)||20;
