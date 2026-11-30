@@ -1331,25 +1331,7 @@ function removeCartGroup(key){
   if(typeof saveCart==='function') saveCart();
   if(typeof updateCartUI==='function') updateCartUI();
 }
-(function(){
-  function reboxThrottle(fn, ms){
-    var last = 0;
-    return async function(){
-      if(document.hidden) return; // scheda in secondo piano: non scaricare niente
-      var now = Date.now();
-      if(now - last < ms) return;
-      last = now;
-      return fn.apply(this, arguments);
-    };
-  }
-  if(typeof window.loadAuctionsFromCloud === 'function') window.loadAuctionsFromCloud = reboxThrottle(window.loadAuctionsFromCloud, 60000);
-  if(typeof window.loadProductsFromCloud === 'function') window.loadProductsFromCloud = reboxThrottle(window.loadProductsFromCloud, 120000);
-  if(typeof window.refreshAllFromCloud === 'function') window.refreshAllFromCloud = reboxThrottle(window.refreshAllFromCloud, 120000);
-  if(typeof window.loadLotsFromCloud === 'function') window.loadLotsFromCloud = reboxThrottle(window.loadLotsFromCloud, 120000);
-  if(typeof window.loadBoxStocksFromCloud === 'function') window.loadBoxStocksFromCloud = reboxThrottle(window.loadBoxStocksFromCloud, 120000);
-  if(typeof window.loadOrders === 'function') window.loadOrders = reboxThrottle(window.loadOrders, 120000);
-  if(typeof window.loadFeedbackFromCloud === 'function') window.loadFeedbackFromCloud = reboxThrottle(window.loadFeedbackFromCloud, 120000);
-})();
+
 // --- FIX ADMIN PRODOTTI: il prodotto non sparisce piu' e il salvataggio mostra se va a buon fine ---
 // Causa: ogni 20 secondi Admin riscaricava i prodotti da Supabase e SOSTITUIVA
 // la lista locale con quella cloud. Se il salvataggio cloud falliva (quota,
@@ -1487,6 +1469,78 @@ function removeCartGroup(key){
   // Quando i prodotti arrivano da Supabase, aggiungi anche le loro categorie
   var _origLoadP = window.loadProductsFromCloud;
   window.loadProductsFromCloud = async function(){ if(typeof _origLoadP==='function') await _origLoadP(); reboxRebuildCatSelect(); };
+})();
+// --- FIX ERRORE 500: salvataggio robusto su Supabase ---
+// Causa: la tabella rebox_settings era senza chiave primaria
+// sul campo "id", quindi l'aggiornamento falliva con 500.
+// Questo blocco comprime anche le foto vecchie e, se
+// l'aggiornamento fallisce, cancella e reinserisce la riga.
+(function(){
+  function reboxCompressDataUrl(dataUrl){
+    return new Promise(function(resolve){
+      var img=new Image();
+      img.onload=function(){
+        var max=800; var w=img.width, h=img.height;
+        if(w>max || h>max){ var r=Math.min(max/w, max/h); w=Math.round(w*r); h=Math.round(h*r); }
+        var c=document.createElement('canvas'); c.width=w; c.height=h;
+        try{ c.getContext('2d').drawImage(img,0,0,w,h); resolve(c.toDataURL('image/jpeg',0.72)); }
+        catch(e){ resolve(dataUrl); }
+      };
+      img.onerror=function(){ resolve(dataUrl); };
+      img.src=dataUrl;
+    });
+  }
+
+  window.saveProductsToCloud = async function(){
+    let msg=document.getElementById('addMsg');
+    try{
+      let url=localStorage.getItem('reboxSbUrl')||window.REBOX_SB_URL||'';
+      let key=localStorage.getItem('reboxSbKey')||window.REBOX_SB_KEY||'';
+      if(!url||!key||url.includes('TUO-PROGETTO')){ if(msg) msg.textContent='⚠️ Supabase non collegato: prodotto salvato solo su questo PC.'; return false; }
+      // Comprimi le foto vecchie troppo pesanti prima di inviare
+      let products = window.adminProducts||[];
+      let light = [];
+      for(let p of products){
+        let q = Object.assign({}, p);
+        if(q.photo && q.photo.length > 150000) q.photo = await reboxCompressDataUrl(q.photo);
+        light.push(q);
+      }
+      let body = JSON.stringify({id:'products', value: light});
+      let headers={'apikey':key,'Authorization':'Bearer '+key,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates'};
+      let r = await fetch(url+'/rest/v1/rebox_settings',{method:'POST',headers:headers,body:body});
+      if(!r.ok){
+        // Fallback: cancella la riga e reinseriscila (non usa ON CONFLICT)
+        await fetch(url+'/rest/v1/rebox_settings?id=eq.products',{method:'DELETE',headers:{'apikey':key,'Authorization':'Bearer '+key}});
+        r = await fetch(url+'/rest/v1/rebox_settings',{method:'POST',headers:{'apikey':key,'Authorization':'Bearer '+key,'Content-Type':'application/json'},body:body});
+      }
+      if(r.ok){ if(msg) msg.textContent='✅ Salvato anche su Supabase! Visibile da telefono e altri PC.'; return true; }
+      if(msg) msg.textContent='⚠️ Errore Supabase: '+r.status+'. Prodotto salvato solo su questo PC: controlla di aver eseguito il FIX SQL (Mossa 1) e riprova.';
+      return false;
+    }catch(e){
+      if(msg) msg.textContent='⚠️ Errore di rete: prodotto salvato solo su questo PC.';
+      console.log('saveProductsToCloud errore', e);
+      return false;
+    }
+  };
+})();
+(function(){
+  function reboxThrottle(fn, ms){
+    var last = 0;
+    return async function(){
+      if(document.hidden) return; // scheda in secondo piano: non scaricare niente
+      var now = Date.now();
+      if(now - last < ms) return;
+      last = now;
+      return fn.apply(this, arguments);
+    };
+  }
+  if(typeof window.loadAuctionsFromCloud === 'function') window.loadAuctionsFromCloud = reboxThrottle(window.loadAuctionsFromCloud, 60000);
+  if(typeof window.loadProductsFromCloud === 'function') window.loadProductsFromCloud = reboxThrottle(window.loadProductsFromCloud, 120000);
+  if(typeof window.refreshAllFromCloud === 'function') window.refreshAllFromCloud = reboxThrottle(window.refreshAllFromCloud, 120000);
+  if(typeof window.loadLotsFromCloud === 'function') window.loadLotsFromCloud = reboxThrottle(window.loadLotsFromCloud, 120000);
+  if(typeof window.loadBoxStocksFromCloud === 'function') window.loadBoxStocksFromCloud = reboxThrottle(window.loadBoxStocksFromCloud, 120000);
+  if(typeof window.loadOrders === 'function') window.loadOrders = reboxThrottle(window.loadOrders, 120000);
+  if(typeof window.loadFeedbackFromCloud === 'function') window.loadFeedbackFromCloud = reboxThrottle(window.loadFeedbackFromCloud, 120000);
 })();
 </script>
 </body></html>
