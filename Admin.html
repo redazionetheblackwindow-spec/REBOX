@@ -1350,5 +1350,143 @@ function removeCartGroup(key){
   if(typeof window.loadOrders === 'function') window.loadOrders = reboxThrottle(window.loadOrders, 120000);
   if(typeof window.loadFeedbackFromCloud === 'function') window.loadFeedbackFromCloud = reboxThrottle(window.loadFeedbackFromCloud, 120000);
 })();
+// --- FIX ADMIN PRODOTTI: il prodotto non sparisce piu' e il salvataggio mostra se va a buon fine ---
+// Causa: ogni 20 secondi Admin riscaricava i prodotti da Supabase e SOSTITUIVA
+// la lista locale con quella cloud. Se il salvataggio cloud falliva (quota,
+// foto troppo pesante, connessione), il prodotto appena aggiunto spariva dopo 20 sec.
+// E il salvataggio non diceva mai se era fallito.
+(function(){
+  function reboxDeletedIds(){ try{ return JSON.parse(localStorage.getItem('reboxDeletedProductIds')||'[]'); }catch(e){ return []; } }
+  function reboxSetDeletedIds(arr){ try{ localStorage.setItem('reboxDeletedProductIds', JSON.stringify(arr)); }catch(e){} }
+
+  // 1) Salvataggio con esito visibile sotto il pulsante
+  window.saveProductsToCloud = async function(){
+    try{
+      let url=localStorage.getItem('reboxSbUrl')||window.REBOX_SB_URL||'';
+      let key=localStorage.getItem('reboxSbKey')||window.REBOX_SB_KEY||'';
+      if(!url||!key||url.includes('TUO-PROGETTO')){ return false; }
+      let r=await fetch(url+'/rest/v1/rebox_settings',{method:'POST',headers:{'apikey':key,'Authorization':'Bearer '+key,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates'},body:JSON.stringify({id:'products',value:adminProducts})});
+      let msg=document.getElementById('addMsg');
+      if(!r.ok){
+        let txt=''; try{ txt=await r.text(); }catch(e){}
+        let hint = r.status===401 ? 'Chiave Supabase non valida o permessi.' : r.status===413 ? 'Foto troppo pesante: usa una foto piu piccola.' : r.status===409 ? 'Conflitto: ricarica la pagina e riprova.' : 'Errore '+r.status+'.';
+        if(msg) msg.textContent='⚠️ Salvato SOLO su questo PC, NON su Supabase: '+hint+' Il prodotto resta in Admin ma non si vede nel negozio finche non si salva su Supabase.';
+        console.log('save prodotti cloud fallito', r.status, txt);
+        return false;
+      }
+      if(msg) msg.textContent='✅ Salvato anche su Supabase, si vede nel negozio.';
+      return true;
+    }catch(e){
+      let msg=document.getElementById('addMsg');
+      if(msg) msg.textContent='⚠️ Salvato SOLO su questo PC, NON su Supabase: connessione o Supabase non raggiungibile (controlla anche la quota: se il progetto e bloccato, il salvataggio non passa).';
+      console.log('save prodotti cloud errore', e);
+      return false;
+    }
+  };
+
+  // 2) Cancellazione: ricorda gli id eliminati, cosi' il ricaricamento non li fa tornare
+  var _origDeleteProduct = window.deleteProduct;
+  window.deleteProduct = function(i){
+    try{ var p=adminProducts[i]; if(p&&p._id){ var d=reboxDeletedIds(); if(d.indexOf(p._id)===-1){ d.push(p._id); reboxSetDeletedIds(d); } } }catch(e){}
+    if(typeof _origDeleteProduct==='function') return _origDeleteProduct(i);
+  };
+
+  // 3) Ricaricamento: FONDE cloud + locale (il locale vince), non sostituisce piu'
+  window.loadProductsFromCloud = async function(){
+    try{
+      let url=localStorage.getItem('reboxSbUrl')||window.REBOX_SB_URL||'';
+      let key=localStorage.getItem('reboxSbKey')||window.REBOX_SB_KEY||'';
+      if(!url||!key||url.includes('TUO-PROGETTO')) return;
+      let r=await fetch(url+'/rest/v1/rebox_settings?id=eq.products',{headers:{'apikey':key,'Authorization':'Bearer '+key}});
+      let j=await r.json();
+      if(j&&j[0]&&Array.isArray(j[0].value)){
+        window._auctionsCloudLoaded=true;
+        let cloud=j[0].value;
+        let local=[]; try{ local=JSON.parse(localStorage.getItem('reboxAdminProducts')||'[]'); }catch(e){}
+        let deleted=reboxDeletedIds();
+        // Pulizia: gli id eliminati che non ci sono piu' su cloud sono gia' stati cancellati davvero
+        let cloudIds={}; cloud.forEach(function(p){ if(p&&p._id) cloudIds[p._id]=true; });
+        let deletedStill=deleted.filter(function(id){ return cloudIds[id]; });
+        if(deletedStill.length!==deleted.length) reboxSetDeletedIds(deletedStill);
+        let byId={};
+        cloud.forEach(function(p){ if(p&&p._id && deletedStill.indexOf(p._id)===-1) byId[p._id]=p; });
+        local.forEach(function(p){ if(p&&p._id && deletedStill.indexOf(p._id)===-1) byId[p._id]=p; }); // locale vince
+        let merged=Object.values(byId)
+          .concat(cloud.filter(function(p){ return !p._id; }))
+          .concat(local.filter(function(p){ return !p._id; }));
+        adminProducts=merged; window.adminProducts=merged;
+        localStorage.setItem('reboxAdminProducts',JSON.stringify(merged));
+        if(typeof renderAdminList==='function') renderAdminList();
+        if(typeof renderNewProducts==='function') renderNewProducts();
+        if(typeof renderShop==='function') renderShop();
+        if(typeof renderLotPicker==='function') renderLotPicker();
+      }
+    }catch(e){ console.log('load prodotti cloud',e); }
+  };
+})();
+// --- FIX CATEGORIE: le nuove categorie non spariscono piu' ---
+// Causa: la categoria nuova finiva solo in localStorage e NESSUNO
+// la rileggeva mai (il menu e' fisso nel file). E non andava mai
+// su Supabase, quindi da telefono non esisteva proprio.
+(function(){
+  var DEFAULT_CATS = ['Casa & Arredo','Cucina','Fai-da-te & Utensili','Elettronica & Tech','Giardino & Outdoor','Bambini & Giocattoli','Bellezza & Cura','Sport & Fitness'];
+  function reboxGetCats(){ try{ return JSON.parse(localStorage.getItem('reboxCats')||'[]'); }catch(e){ return []; } }
+  function reboxSetCats(a){ try{ localStorage.setItem('reboxCats', JSON.stringify(a)); }catch(e){} }
+
+  function reboxRebuildCatSelect(keep){
+    var sel=document.getElementById('newCat'); if(!sel) return;
+    var cur = keep || sel.value;
+    var all = DEFAULT_CATS.slice();
+    reboxGetCats().forEach(function(c){ if(all.indexOf(c)===-1) all.push(c); });
+    (window.adminProducts||[]).forEach(function(p){ if(p&&p.cat && all.indexOf(p.cat)===-1) all.push(p.cat); });
+    sel.innerHTML = all.map(function(c){ return '<option>'+String(c).replace(/</g,'&lt;')+'</option>'; }).join('');
+    if(cur && all.indexOf(cur)!==-1) sel.value=cur;
+  }
+
+  async function reboxSaveCatsToCloud(){
+    try{
+      let url=localStorage.getItem('reboxSbUrl')||window.REBOX_SB_URL||'';
+      let key=localStorage.getItem('reboxSbKey')||window.REBOX_SB_KEY||'';
+      if(!url||!key||url.includes('TUO-PROGETTO')) return false;
+      let r=await fetch(url+'/rest/v1/rebox_settings',{method:'POST',headers:{'apikey':key,'Authorization':'Bearer '+key,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates'},body:JSON.stringify({id:'categories',value:reboxGetCats()})});
+      return r.ok;
+    }catch(e){ return false; }
+  }
+  async function reboxLoadCatsFromCloud(){
+    try{
+      let url=localStorage.getItem('reboxSbUrl')||window.REBOX_SB_URL||'';
+      let key=localStorage.getItem('reboxSbKey')||window.REBOX_SB_KEY||'';
+      if(!url||!key||url.includes('TUO-PROGETTO')) return;
+      let r=await fetch(url+'/rest/v1/rebox_settings?id=eq.categories',{headers:{'apikey':key,'Authorization':'Bearer '+key}});
+      let j=await r.json();
+      if(j&&j[0]&&Array.isArray(j[0].value)){
+        let merged=reboxGetCats().slice();
+        j[0].value.forEach(function(c){ if(merged.indexOf(c)===-1) merged.push(c); });
+        reboxSetCats(merged);
+        reboxRebuildCatSelect();
+      }
+    }catch(e){}
+  }
+
+  window.addCategory = function(){
+    let n=document.getElementById('newCatName').value.trim();
+    if(!n){ alert('Scrivi il nome della categoria'); return; }
+    n = n.replace(/'/g,'’'); // l'apostrofo dritto rompe i pulsanti del filtro nel Negozio
+    let cats=reboxGetCats();
+    if(cats.indexOf(n)!==-1){ alert('Categoria '+n+' esiste gia.'); document.getElementById('newCatName').value=''; return; }
+    cats.push(n); reboxSetCats(cats);
+    reboxRebuildCatSelect(n);
+    document.getElementById('newCatName').value='';
+    reboxSaveCatsToCloud();
+    alert('Categoria '+n+' creata! Ora resta salvata e la vedi anche dopo aver ricaricato la pagina e da telefono.');
+  };
+
+  // Ricostruisci il menu all'apertura + sincronizza da Supabase
+  reboxRebuildCatSelect();
+  setTimeout(reboxLoadCatsFromCloud, 1000);
+  // Quando i prodotti arrivano da Supabase, aggiungi anche le loro categorie
+  var _origLoadP = window.loadProductsFromCloud;
+  window.loadProductsFromCloud = async function(){ if(typeof _origLoadP==='function') await _origLoadP(); reboxRebuildCatSelect(); };
+})();
 </script>
 </body></html>
