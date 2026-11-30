@@ -1332,14 +1332,6 @@ function removeCartGroup(key){
   if(typeof updateCartUI==='function') updateCartUI();
 }
 
-// --- FIX ADMIN PRODOTTI: il prodotto non sparisce piu' e il salvataggio mostra se va a buon fine ---
-// Causa: ogni 20 secondi Admin riscaricava i prodotti da Supabase e SOSTITUIVA
-// la lista locale con quella cloud. Se il salvataggio cloud falliva (quota,
-// foto troppo pesante, connessione), il prodotto appena aggiunto spariva dopo 20 sec.
-// E il salvataggio non diceva mai se era fallito.
-(function(){
-  function reboxDeletedIds(){ try{ return JSON.parse(localStorage.getItem('reboxDeletedProductIds')||'[]'); }catch(e){ return []; } }
-  function reboxSetDeletedIds(arr){ try{ localStorage.setItem('reboxDeletedProductIds', JSON.stringify(arr)); }catch(e){} }
 
   // 1) Salvataggio con esito visibile sotto il pulsante
   window.saveProductsToCloud = async function(){
@@ -1470,11 +1462,11 @@ function removeCartGroup(key){
   var _origLoadP = window.loadProductsFromCloud;
   window.loadProductsFromCloud = async function(){ if(typeof _origLoadP==='function') await _origLoadP(); reboxRebuildCatSelect(); };
 })();
-// --- FIX ERRORE 500: salvataggio robusto su Supabase ---
-// Causa: la tabella rebox_settings era senza chiave primaria
-// sul campo "id", quindi l'aggiornamento falliva con 500.
-// Questo blocco comprime anche le foto vecchie e, se
-// l'aggiornamento fallisce, cancella e reinserisce la riga.
+// --- FIX FOTO DEFINITIVO: con foto il prodotto arriva su Supabase ---
+// Causa: con la foto il pacchetto era troppo pesante o in formato
+// illeggibile (HEIC iPhone) e Supabase rifiutava TUTTO il salvataggio.
+// Questo blocco comprime la foto prima di salvare e, se non basta,
+// salva il prodotto senza foto invece di perdere tutto.
 (function(){
   function reboxCompressDataUrl(dataUrl){
     return new Promise(function(resolve){
@@ -1491,13 +1483,47 @@ function removeCartGroup(key){
     });
   }
 
+  // 1) Quando scegli la foto, comprimila subito e mostralo nell'anteprima
+  document.addEventListener('change', function(e){
+    if(e.target && e.target.id==='newPhoto'){
+      let f=e.target.files[0]; if(!f) return;
+      let r=new FileReader();
+      r.onload=function(ev){
+        reboxCompressDataUrl(ev.target.result).then(function(small){
+          setTimeout(function(){
+            tempProductPhoto=small;
+            let pv=document.getElementById('newPhotoPreview');
+            if(pv) pv.innerHTML='<img src="'+small+'" style="width:120px;height:120px;object-fit:cover;border-radius:12px"><br><small>Foto compressa e pronta: '+(small.length/1024).toFixed(0)+'KB</small>';
+          }, 60);
+        });
+      };
+      r.readAsDataURL(f);
+    }
+  });
+
+  // 2) Quando premi Aggiungi, aspetta che la foto sia compressa e poi salva
+  var _origAddProduct = window.addProduct;
+  window.addProduct = async function(){
+    try{
+      if(typeof tempProductPhoto==='string' && tempProductPhoto.length > 150000){
+        tempProductPhoto = await reboxCompressDataUrl(tempProductPhoto);
+      }
+    }catch(e){}
+    try{ return _origAddProduct(); }
+    catch(e){
+      var m=document.getElementById('addMsg');
+      if(m) m.textContent='⚠️ Prodotto NON salvato: '+(e&&e.message?e.message:'errore sconosciuto')+'. Riprova.';
+      console.log('addProduct errore', e);
+    }
+  };
+
+  // 3) Salvataggio su Supabase: foto compresse, fallback senza foto
   window.saveProductsToCloud = async function(){
     let msg=document.getElementById('addMsg');
     try{
       let url=localStorage.getItem('reboxSbUrl')||window.REBOX_SB_URL||'';
       let key=localStorage.getItem('reboxSbKey')||window.REBOX_SB_KEY||'';
       if(!url||!key||url.includes('TUO-PROGETTO')){ if(msg) msg.textContent='⚠️ Supabase non collegato: prodotto salvato solo su questo PC.'; return false; }
-      // Comprimi le foto vecchie troppo pesanti prima di inviare
       let products = window.adminProducts||[];
       let light = [];
       for(let p of products){
@@ -1505,16 +1531,28 @@ function removeCartGroup(key){
         if(q.photo && q.photo.length > 150000) q.photo = await reboxCompressDataUrl(q.photo);
         light.push(q);
       }
-      let body = JSON.stringify({id:'products', value: light});
       let headers={'apikey':key,'Authorization':'Bearer '+key,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates'};
-      let r = await fetch(url+'/rest/v1/rebox_settings',{method:'POST',headers:headers,body:body});
+      let r = await fetch(url+'/rest/v1/rebox_settings',{method:'POST',headers:headers,body:JSON.stringify({id:'products', value: light})});
       if(!r.ok){
-        // Fallback: cancella la riga e reinseriscila (non usa ON CONFLICT)
+        // Fallback 1: cancella la riga e reinseriscila (niente ON CONFLICT)
         await fetch(url+'/rest/v1/rebox_settings?id=eq.products',{method:'DELETE',headers:{'apikey':key,'Authorization':'Bearer '+key}});
-        r = await fetch(url+'/rest/v1/rebox_settings',{method:'POST',headers:{'apikey':key,'Authorization':'Bearer '+key,'Content-Type':'application/json'},body:body});
+        r = await fetch(url+'/rest/v1/rebox_settings',{method:'POST',headers:headers,body:JSON.stringify({id:'products', value: light})});
+      }
+      if(!r.ok){
+        // Fallback 2: togli solo le foto rimaste enormi (illeggibili, es. HEIC)
+        // e salva comunque il prodotto, senza foto
+        let stillBig = light.some(function(p){ return p.photo && p.photo.length > 150000; });
+        if(stillBig){
+          let noBig = light.map(function(p){ let q=Object.assign({},p); if(q.photo && q.photo.length > 150000) q.photo=''; return q; });
+          r = await fetch(url+'/rest/v1/rebox_settings',{method:'POST',headers:headers,body:JSON.stringify({id:'products', value: noBig})});
+          if(r.ok){
+            if(msg) msg.textContent='⚠️ Prodotto salvato, ma SENZA foto: la foto era troppo pesante o in un formato illeggibile (foto iPhone in HEIC). Riprova con una foto JPG piu piccola.';
+            return true;
+          }
+        }
       }
       if(r.ok){ if(msg) msg.textContent='✅ Salvato anche su Supabase! Visibile da telefono e altri PC.'; return true; }
-      if(msg) msg.textContent='⚠️ Errore Supabase: '+r.status+'. Prodotto salvato solo su questo PC: controlla di aver eseguito il FIX SQL (Mossa 1) e riprova.';
+      if(msg) msg.textContent='⚠️ Errore Supabase: '+r.status+'. Prodotto salvato solo su questo PC.';
       return false;
     }catch(e){
       if(msg) msg.textContent='⚠️ Errore di rete: prodotto salvato solo su questo PC.';
@@ -1542,5 +1580,13 @@ function removeCartGroup(key){
   if(typeof window.loadOrders === 'function') window.loadOrders = reboxThrottle(window.loadOrders, 120000);
   if(typeof window.loadFeedbackFromCloud === 'function') window.loadFeedbackFromCloud = reboxThrottle(window.loadFeedbackFromCloud, 120000);
 })();
+// --- FIX ADMIN PRODOTTI: il prodotto non sparisce piu' e il salvataggio mostra se va a buon fine ---
+// Causa: ogni 20 secondi Admin riscaricava i prodotti da Supabase e SOSTITUIVA
+// la lista locale con quella cloud. Se il salvataggio cloud falliva (quota,
+// foto troppo pesante, connessione), il prodotto appena aggiunto spariva dopo 20 sec.
+// E il salvataggio non diceva mai se era fallito.
+(function(){
+  function reboxDeletedIds(){ try{ return JSON.parse(localStorage.getItem('reboxDeletedProductIds')||'[]'); }catch(e){ return []; } }
+  function reboxSetDeletedIds(arr){ try{ localStorage.setItem('reboxDeletedProductIds', JSON.stringify(arr)); }catch(e){} }
 </script>
 </body></html>
