@@ -794,6 +794,39 @@ function setAuctionYT(i){
   let v=document.getElementById('ytInput'+i).value.trim();
   auctions[i].yt=v; saveAuctions(); renderAuctions();
 }
+function reboxExtractYtId(url){
+  url=String(url||'').trim(); if(!url) return '';
+  var m=url.match(/[?&]v=([^&#?]+)/); if(m) return m[1];
+  m=url.match(/youtu\.be\/([^?&#/]+)/); if(m) return m[1];
+  m=url.match(/\/(shorts|live|embed|v)\/([^?&#/]+)/); if(m) return m[2];
+  if(/^[A-Za-z0-9_-]{11}$/.test(url)) return url;
+  return '';
+}
+(function(){
+  window.setAuctionYT = function(i){
+    let v=document.getElementById('ytInput'+i).value.trim();
+    auctions[i].yt=v; saveAuctions();
+    let id=reboxExtractYtId(v);
+    let box=document.getElementById('ytBox'+i);
+    if(!id){ if(box) box.innerHTML='<p style="color:#d32f2f">Link non riconosciuto. Incolla un link YouTube (video, Shorts o youtu.be).</p>'; return; }
+    if(box){ box.innerHTML='<iframe width="100%" height="200" src="https://www.youtube.com/embed/'+id+'?autoplay=1&rel=0" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>'; box.scrollIntoView({behavior:'smooth',block:'center'}); }
+  };
+  // Se la sincronizzazione ogni 10 secondi ridisegna le aste, il video che sta
+  // suonando non si ferma: lo reinserisco con autoplay.
+  var _origRenderAuctions = window.renderAuctions;
+  window.renderAuctions = function(){
+    var playing=null;
+    document.querySelectorAll('[id^="ytBox"]').forEach(function(box){
+      var fr=box.querySelector('iframe');
+      if(fr && fr.src.indexOf('autoplay=1')!==-1){ playing={i:box.id.replace('ytBox',''), src:fr.src}; }
+    });
+    _origRenderAuctions();
+    if(playing){
+      var box=document.getElementById('ytBox'+playing.i);
+      if(box){ box.innerHTML='<iframe width="100%" height="200" src="'+playing.src+'" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>'; }
+    }
+  };
+})();
 function addAuction(){
   let name=document.getElementById('newAuctionName').value.trim();
   let startP=parseFloat(document.getElementById('newAuctionStart').value)||20;
@@ -1195,5 +1228,24 @@ function removeCartGroup(key){
   if(typeof saveCart==='function') saveCart();
   if(typeof updateCartUI==='function') updateCartUI();
 }
+(function(){
+  function reboxThrottle(fn, ms){
+    var last = 0;
+    return async function(){
+      if(document.hidden) return; // scheda in secondo piano: non scaricare niente
+      var now = Date.now();
+      if(now - last < ms) return;
+      last = now;
+      return fn.apply(this, arguments);
+    };
+  }
+  if(typeof window.loadAuctionsFromCloud === 'function') window.loadAuctionsFromCloud = reboxThrottle(window.loadAuctionsFromCloud, 60000);
+  if(typeof window.loadProductsFromCloud === 'function') window.loadProductsFromCloud = reboxThrottle(window.loadProductsFromCloud, 120000);
+  if(typeof window.refreshAllFromCloud === 'function') window.refreshAllFromCloud = reboxThrottle(window.refreshAllFromCloud, 120000);
+  if(typeof window.loadLotsFromCloud === 'function') window.loadLotsFromCloud = reboxThrottle(window.loadLotsFromCloud, 120000);
+  if(typeof window.loadBoxStocksFromCloud === 'function') window.loadBoxStocksFromCloud = reboxThrottle(window.loadBoxStocksFromCloud, 120000);
+  if(typeof window.loadOrders === 'function') window.loadOrders = reboxThrottle(window.loadOrders, 120000);
+  if(typeof window.loadFeedbackFromCloud === 'function') window.loadFeedbackFromCloud = reboxThrottle(window.loadFeedbackFromCloud, 120000);
+})();
 </script>
 </body></html>

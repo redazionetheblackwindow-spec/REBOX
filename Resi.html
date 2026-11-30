@@ -1196,5 +1196,24 @@ function removeCartGroup(key){
   if(typeof saveCart==='function') saveCart();
   if(typeof updateCartUI==='function') updateCartUI();
 }
+(function(){
+  function reboxThrottle(fn, ms){
+    var last = 0;
+    return async function(){
+      if(document.hidden) return; // scheda in secondo piano: non scaricare niente
+      var now = Date.now();
+      if(now - last < ms) return;
+      last = now;
+      return fn.apply(this, arguments);
+    };
+  }
+  if(typeof window.loadAuctionsFromCloud === 'function') window.loadAuctionsFromCloud = reboxThrottle(window.loadAuctionsFromCloud, 60000);
+  if(typeof window.loadProductsFromCloud === 'function') window.loadProductsFromCloud = reboxThrottle(window.loadProductsFromCloud, 120000);
+  if(typeof window.refreshAllFromCloud === 'function') window.refreshAllFromCloud = reboxThrottle(window.refreshAllFromCloud, 120000);
+  if(typeof window.loadLotsFromCloud === 'function') window.loadLotsFromCloud = reboxThrottle(window.loadLotsFromCloud, 120000);
+  if(typeof window.loadBoxStocksFromCloud === 'function') window.loadBoxStocksFromCloud = reboxThrottle(window.loadBoxStocksFromCloud, 120000);
+  if(typeof window.loadOrders === 'function') window.loadOrders = reboxThrottle(window.loadOrders, 120000);
+  if(typeof window.loadFeedbackFromCloud === 'function') window.loadFeedbackFromCloud = reboxThrottle(window.loadFeedbackFromCloud, 120000);
+})();
 </script>
 </body></html>
